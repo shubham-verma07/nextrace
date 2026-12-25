@@ -1,0 +1,49 @@
+server {
+    listen ${NEXTRACE_HTTP_PORT};
+    listen [::]:${NEXTRACE_HTTP_PORT};
+    server_name _;
+    server_tokens off;
+    root /usr/share/nginx/html;
+    client_max_body_size 2m;
+
+    # nginx drops server-level add_header in locations that set their own, so headers live in a snippet
+    include /etc/nginx/snippets/security-headers.conf;
+
+    gzip on;
+    gzip_types text/css application/javascript application/json image/svg+xml;
+
+    # Endpoint agent uploads: batches of up to 500 samples can exceed the UI's 2 MB limit.
+    location /api/agent/ {
+        client_max_body_size 16m;
+        proxy_pass http://${NEXTRACE_API_UPSTREAM};
+        proxy_http_version 1.1;
+        proxy_set_header Host $host;
+        proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
+        proxy_set_header X-Forwarded-Proto $scheme;
+        proxy_set_header X-Real-IP $remote_addr;
+        proxy_read_timeout 60s;
+    }
+
+    location /api/ {
+        proxy_pass http://${NEXTRACE_API_UPSTREAM};
+        proxy_http_version 1.1;
+        proxy_set_header Host $host;
+        proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
+        proxy_set_header X-Forwarded-Proto $scheme;
+        proxy_set_header X-Real-IP $remote_addr;
+        proxy_read_timeout 300s;   # traceroute and SNMP walks can take a while
+    }
+
+    location /assets/ {
+        expires 1y;
+        include /etc/nginx/snippets/security-headers.conf;
+        add_header Cache-Control "public, immutable";
+        try_files $uri =404;
+    }
+
+    location / {
+        include /etc/nginx/snippets/security-headers.conf;
+        add_header Cache-Control "no-cache";
+        try_files $uri /index.html;
+    }
+}

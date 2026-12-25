@@ -1,0 +1,3 @@
+NexTrace endpoint agent. Copyright the NexTrace authors.
+Includes github.com/cilium/ebpf (MIT) and golang.org/x/sys (BSD-3-Clause).
+The embedded eBPF object (internal/ebpf/bpf/netacct.c) is licensed GPL-2.0, as the kernel requires for the helpers it uses.

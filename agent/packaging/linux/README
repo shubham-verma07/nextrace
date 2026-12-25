@@ -1,0 +1,22 @@
+NexTrace endpoint agent
+=======================
+
+Enroll (one-time token from NexTrace > Endpoint Agents > Enrollment tokens):
+
+  sudo nextrace-agent enroll --server https://YOUR-NEXTRACE --token ntenr_... --state-dir /var/lib/nextrace-agent
+  sudo systemctl enable --now nextrace-agent
+
+or install unattended:
+
+  sudo NEXTRACE_SERVER_URL=https://YOUR-NEXTRACE NEXTRACE_ENROLLMENT_TOKEN=ntenr_... apt install ./nextrace-agent_1.0.0_amd64.deb
+
+Private CA: add --ca-file /path/ca.pem (or NEXTRACE_CA_FILE=...). Certificate pinning: --pin-sha256 HEX.
+
+Status:   nextrace-agent status --state-dir /var/lib/nextrace-agent
+Logs:     journalctl -u nextrace-agent
+Remove:   sudo apt remove nextrace-agent   (purge also deletes the identity and buffered data)
+
+The service runs as the unprivileged user "nextrace-agent" with only CAP_SYS_PTRACE, CAP_DAC_READ_SEARCH
+(process attribution) and CAP_BPF, CAP_PERFMON (optional eBPF accounting). It connects out to the NexTrace
+server only, accepts no connections and runs no remote commands. It collects interface counters, routes and
+per-process byte counts. It does not collect browsing history, keystrokes, screenshots or file contents.

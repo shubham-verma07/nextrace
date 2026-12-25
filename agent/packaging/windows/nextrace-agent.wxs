@@ -1,0 +1,81 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!--
+  NexTrace endpoint agent MSI (WiX v3 schema; builds with WiX 3.x candle/light on Windows or wixl on Linux).
+
+  Silent install:
+    msiexec /i NexTraceAgentSetup-x64.msi /qn SERVER_URL="https://nextrace.example.lan" ENROLLMENT_TOKEN="ntenr_..."
+  Optional: CA_FILE="C:\path\ca.pem"  PIN_SHA256="<hex>"
+
+  The installer only copies the agent, registers the NexTraceAgent service (LocalSystem, automatic start, outbound
+  connections only) and stores the enrollment settings in HKLM\SOFTWARE\NexTrace\Agent. The service enrolls on first
+  start and deletes the token value immediately. No drivers are installed.
+  The MSI and the agent .exe must be Authenticode-signed before distribution (see docs/ENDPOINT_AGENT.md).
+-->
+<Wix xmlns="http://schemas.microsoft.com/wix/2006/wi">
+  <Product Id="*" Name="NexTrace Agent" Language="1033" Version="$(var.Version)" Manufacturer="NexTrace"
+           UpgradeCode="6B1E8D52-3C1F-4F7A-9E0B-6A4C2D9F1E73">
+    <Package InstallerVersion="500" Compressed="yes" InstallScope="perMachine"
+             Description="NexTrace endpoint agent" Comments="Measures this computer's network traffic for NexTrace" />
+    <Media Id="1" Cabinet="agent.cab" EmbedCab="yes" />
+
+    <Upgrade Id="6B1E8D52-3C1F-4F7A-9E0B-6A4C2D9F1E73">
+      <UpgradeVersion OnlyDetect="no" Property="PREVIOUSFOUND" Minimum="0.0.0" IncludeMinimum="yes" Maximum="$(var.Version)" IncludeMaximum="no" />
+      <UpgradeVersion OnlyDetect="yes" Property="NEWERFOUND" Minimum="$(var.Version)" IncludeMinimum="no" />
+    </Upgrade>
+    <InstallExecuteSequence>
+      <RemoveExistingProducts After="InstallInitialize" />
+    </InstallExecuteSequence>
+
+    <Property Id="SERVER_URL" Secure="yes" />
+    <Property Id="ENROLLMENT_TOKEN" Secure="yes" />
+    <Property Id="CA_FILE" Secure="yes" />
+    <Property Id="PIN_SHA256" Secure="yes" />
+    <Property Id="MsiHiddenProperties" Value="ENROLLMENT_TOKEN" />
+    <Property Id="ARPNOMODIFY" Value="1" />
+
+    <Directory Id="TARGETDIR" Name="SourceDir">
+      <Directory Id="ProgramFiles64Folder">
+        <Directory Id="NexTraceDir" Name="NexTrace">
+          <Directory Id="INSTALLDIR" Name="Agent">
+            <Component Id="AgentExe" Guid="3F0A6C1D-8B2E-4D5F-A1C3-7E9B0D2F4A61" Win64="yes">
+              <File Id="AgentExeFile" Name="nextrace-agent.exe" Source="$(var.BinDir)/nextrace-agent.exe" KeyPath="yes" />
+              <ServiceInstall Id="AgentService" Name="NexTraceAgent" DisplayName="NexTrace Agent"
+                              Description="Measures network interface and per-application traffic and reports it to NexTrace over HTTPS. Outbound only; no remote commands."
+                              Type="ownProcess" Start="auto" ErrorControl="normal" Account="LocalSystem" Vital="yes" />
+              <ServiceControl Id="AgentServiceControl" Name="NexTraceAgent" Start="install" Stop="both" Remove="uninstall" Wait="yes" />
+            </Component>
+          </Directory>
+        </Directory>
+      </Directory>
+    </Directory>
+
+    <!-- Enrollment settings. With WiX each value is written only when given on the command line. wixl has no component
+         conditions, so its build writes empty values when a property is absent; an enrolled agent ignores them. -->
+    <DirectoryRef Id="TARGETDIR">
+      <Component Id="RegServer" Guid="9D2B4E6F-1A3C-4B5D-8E7F-0A1B2C3D4E51" Win64="yes">
+        <Condition>SERVER_URL</Condition>
+        <RegistryValue Root="HKLM" Key="SOFTWARE\NexTrace\Agent" Name="ServerURL" Type="string" Value="[SERVER_URL]" KeyPath="yes" />
+      </Component>
+      <Component Id="RegToken" Guid="9D2B4E6F-1A3C-4B5D-8E7F-0A1B2C3D4E52" Win64="yes">
+        <Condition>ENROLLMENT_TOKEN</Condition>
+        <RegistryValue Root="HKLM" Key="SOFTWARE\NexTrace\Agent" Name="EnrollmentToken" Type="string" Value="[ENROLLMENT_TOKEN]" KeyPath="yes" />
+      </Component>
+      <Component Id="RegCA" Guid="9D2B4E6F-1A3C-4B5D-8E7F-0A1B2C3D4E53" Win64="yes">
+        <Condition>CA_FILE</Condition>
+        <RegistryValue Root="HKLM" Key="SOFTWARE\NexTrace\Agent" Name="CAFile" Type="string" Value="[CA_FILE]" KeyPath="yes" />
+      </Component>
+      <Component Id="RegPin" Guid="9D2B4E6F-1A3C-4B5D-8E7F-0A1B2C3D4E54" Win64="yes">
+        <Condition>PIN_SHA256</Condition>
+        <RegistryValue Root="HKLM" Key="SOFTWARE\NexTrace\Agent" Name="PinSHA256" Type="string" Value="[PIN_SHA256]" KeyPath="yes" />
+      </Component>
+    </DirectoryRef>
+
+    <Feature Id="Main" Title="NexTrace Agent" Level="1">
+      <ComponentRef Id="AgentExe" />
+      <ComponentRef Id="RegServer" />
+      <ComponentRef Id="RegToken" />
+      <ComponentRef Id="RegCA" />
+      <ComponentRef Id="RegPin" />
+    </Feature>
+  </Product>
+</Wix>

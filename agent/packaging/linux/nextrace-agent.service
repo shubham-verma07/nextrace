@@ -1,0 +1,55 @@
+[Unit]
+Description=NexTrace endpoint agent (interface and per-application traffic measurement)
+Documentation=file:/usr/share/doc/nextrace-agent/README
+Wants=network-online.target
+After=network-online.target
+StartLimitIntervalSec=0
+
+[Service]
+Type=simple
+ExecStart=/usr/bin/nextrace-agent run --state-dir /var/lib/nextrace-agent
+User=nextrace-agent
+Group=nextrace-agent
+# Exit 0 = stopped or revoked (stay stopped); 75 = restart into a verified, staged update; anything else = retry.
+Restart=on-failure
+RestartSec=30
+
+# Least privilege. No root, no CAP_NET_ADMIN, no CAP_SYS_ADMIN.
+#  CAP_SYS_PTRACE + CAP_DAC_READ_SEARCH: map sockets to processes via /proc/<pid>/fd and read exe paths of other users' processes
+#  CAP_BPF + CAP_PERFMON: optional eBPF per-process accounting (falls back to sock_diag when the kernel refuses)
+AmbientCapabilities=CAP_SYS_PTRACE CAP_DAC_READ_SEARCH CAP_BPF CAP_PERFMON
+CapabilityBoundingSet=CAP_SYS_PTRACE CAP_DAC_READ_SEARCH CAP_BPF CAP_PERFMON
+NoNewPrivileges=yes
+LimitMEMLOCK=infinity
+
+StateDirectory=nextrace-agent
+StateDirectoryMode=0700
+ConfigurationDirectory=nextrace-agent
+ConfigurationDirectoryMode=0750
+ProtectSystem=strict
+ReadWritePaths=/var/lib/nextrace-agent /etc/nextrace-agent
+ProtectHome=yes
+PrivateTmp=yes
+PrivateDevices=yes
+ProtectKernelModules=yes
+ProtectKernelLogs=yes
+ProtectControlGroups=yes
+ProtectClock=yes
+ProtectHostname=yes
+RestrictNamespaces=yes
+RestrictRealtime=yes
+RestrictSUIDSGID=yes
+LockPersonality=yes
+MemoryDenyWriteExecute=yes
+RestrictAddressFamilies=AF_INET AF_INET6 AF_NETLINK AF_UNIX
+SystemCallArchitectures=native
+UMask=0077
+
+# Resource ceiling (the agent normally uses well under 1% CPU and ~30 MB)
+CPUQuota=20%
+MemoryMax=192M
+TasksMax=64
+Nice=10
+
+[Install]
+WantedBy=multi-user.target

@@ -1,0 +1,40 @@
+#!/bin/sh
+set -e
+CONF=/etc/nextrace-agent/enroll.conf
+
+if [ "$1" = "configure" ]; then
+    if ! getent passwd nextrace-agent >/dev/null; then
+        adduser --system --group --no-create-home --home /var/lib/nextrace-agent --shell /usr/sbin/nologin nextrace-agent >/dev/null
+    fi
+    install -d -o nextrace-agent -g nextrace-agent -m 0700 /var/lib/nextrace-agent
+    install -d -o root -g nextrace-agent -m 0770 /etc/nextrace-agent
+
+    # Optional unattended enrollment:
+    #   sudo NEXTRACE_SERVER_URL=https://nextrace.example.lan NEXTRACE_ENROLLMENT_TOKEN=ntenr_... apt install ./nextrace-agent_1.0.0_amd64.deb
+    if [ -n "${NEXTRACE_SERVER_URL:-}" ] && [ -n "${NEXTRACE_ENROLLMENT_TOKEN:-}" ]; then
+        umask 077
+        {
+            echo "SERVER_URL=${NEXTRACE_SERVER_URL}"
+            echo "ENROLLMENT_TOKEN=${NEXTRACE_ENROLLMENT_TOKEN}"
+            [ -n "${NEXTRACE_CA_FILE:-}" ] && echo "CA_FILE=${NEXTRACE_CA_FILE}"
+            [ -n "${NEXTRACE_PIN_SHA256:-}" ] && echo "PIN_SHA256=${NEXTRACE_PIN_SHA256}"
+        } > "$CONF"
+        chown nextrace-agent:nextrace-agent "$CONF"
+        chmod 0600 "$CONF"
+    fi
+    # identity written by a manual "sudo nextrace-agent enroll" belongs to the service user
+    chown -R nextrace-agent:nextrace-agent /var/lib/nextrace-agent
+
+    if [ -d /run/systemd/system ]; then
+        systemctl daemon-reload >/dev/null || true
+        if [ -f /var/lib/nextrace-agent/identity.json ] || grep -q '^ENROLLMENT_TOKEN=' "$CONF" 2>/dev/null; then
+            systemctl enable nextrace-agent.service >/dev/null 2>&1 || true
+            systemctl restart nextrace-agent.service || true
+        else
+            echo "NexTrace agent installed but not enrolled. Run:"
+            echo "  sudo nextrace-agent enroll --server https://YOUR-NEXTRACE --token ntenr_... --state-dir /var/lib/nextrace-agent"
+            echo "  sudo systemctl enable --now nextrace-agent"
+        fi
+    fi
+fi
+exit 0

@@ -1,0 +1,146 @@
+# NexTrace — self-hosted network monitoring, IPAM and diagnostics.
+#
+#   git clone <repo> nextrace && cd nextrace && docker compose up -d --build
+#
+# Then open http://<host>:8080 . Without a .env file the initial admin password is generated and
+# printed once in the API log:  docker compose logs api | grep "initial admin"
+# Copy .env.example to .env (or run scripts/generate-env.sh) to set your own secrets.
+#
+# Why host networking for api/worker/web: ARP discovery, duplicate-IP detection, ICMP heartbeats and
+# host interface statistics must see the real LAN, not a Docker bridge. Nothing runs privileged; the
+# monitoring containers get only CAP_NET_RAW (ARP sweep, ICMP, passive DHCP/LLDP listening).
+# NET_ADMIN and privileged mode are not needed. Check visibility in IPAM > Discovery > Diagnostics.
+# See docs/DEPLOYMENT.md for the full rationale.
+
+name: nextrace
+
+x-logging: &logging
+  driver: json-file
+  options: { max-size: "10m", max-file: "5" }
+
+x-backend: &backend
+  build: ./backend
+  image: nextrace-backend:local
+  network_mode: host
+  restart: unless-stopped
+  logging: *logging
+  user: "10001:10001"
+  cap_drop: [ALL]
+  cap_add: [NET_RAW]          # raw ARP, ICMP and MTR probes; nothing else.
+  read_only: true
+  tmpfs: [/tmp]
+  environment: &backend-env
+    NEXTRACE_DATABASE_URL: postgresql+asyncpg://nextrace:${POSTGRES_PASSWORD:-nextrace-change-me}@127.0.0.1:${NEXTRACE_DB_PORT:-55432}/nextrace
+    NEXTRACE_SECRET_KEY: ${NEXTRACE_SECRET_KEY:-}          # empty = generated once and kept in the data volume
+    NEXTRACE_ADMIN_USER: ${NEXTRACE_ADMIN_USER:-admin}
+    NEXTRACE_ADMIN_PASSWORD: ${NEXTRACE_ADMIN_PASSWORD:-}  # empty = random, printed once in the api log
+    NEXTRACE_COOKIE_SECURE: ${NEXTRACE_COOKIE_SECURE:-false}
+    NEXTRACE_SESSION_HOURS: ${NEXTRACE_SESSION_HOURS:-12}
+    NEXTRACE_API_PORT: ${NEXTRACE_API_PORT:-8000}
+    NEXTRACE_HOST_MONITORING: ${NEXTRACE_HOST_MONITORING:-true}
+    NEXTRACE_HOST_PROC: /host/proc
+    NEXTRACE_HOST_SYS: /host/sys
+    NEXTRACE_HOST_ROOT: /host/root
+    NEXTRACE_DOCKER_ENABLED: ${NEXTRACE_DOCKER_ENABLED:-true}
+    NEXTRACE_DOCKER_URL: tcp://127.0.0.1:${NEXTRACE_DOCKER_PROXY_PORT:-23750}
+    NEXTRACE_DHCP_LEASE_FILES: ${NEXTRACE_DHCP_LEASE_FILES:-}
+    NEXTRACE_LOG_LEVEL: ${NEXTRACE_LOG_LEVEL:-INFO}
+    NEXTRACE_AGENT_RELEASES: /data/agent-releases
+  volumes: &backend-volumes
+    - nextrace-data:/data
+    # Signed agent installers and update packages (docs/ENDPOINT_AGENT.md). Read-only for NexTrace.
+    - ${NEXTRACE_AGENT_RELEASES_DIR:-./agent-releases}:/data/agent-releases:ro
+    # Read-only host views for host-level CPU/memory/disk/interface monitoring.
+    - /proc:/host/proc:ro
+    - /sys:/host/sys:ro
+    # Host root for filesystem usage. rslave is required by Docker for "/" (same as node-exporter);
+    # if your host's / is not a shared mount, see "Host root mount" in docs/DEPLOYMENT.md.
+    - /:/host/root:ro,rslave
+
+services:
+  db:
+    image: postgres:16-alpine
+    restart: unless-stopped
+    logging: *logging
+    environment:
+      POSTGRES_DB: nextrace
+      POSTGRES_USER: nextrace
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-nextrace-change-me}
+    volumes:
+      - nextrace-db:/var/lib/postgresql/data
+    ports:
+      # Loopback only: the host-networked API reaches it here; it is not exposed to the LAN.
+      - "127.0.0.1:${NEXTRACE_DB_PORT:-55432}:5432"
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U nextrace -d nextrace"]
+      interval: 5s
+      timeout: 5s
+      retries: 20
+    shm_size: 256m
+
+  api:
+    <<: *backend
+    depends_on:
+      db: { condition: service_healthy }
+    healthcheck:
+      test: ["CMD", "python", "-c", "import os,urllib.request; urllib.request.urlopen('http://127.0.0.1:%s/api/health' % os.getenv('NEXTRACE_API_PORT','8000'), timeout=4)"]
+      interval: 15s
+      timeout: 5s
+      start_period: 60s
+      retries: 5
+
+  worker:
+    <<: *backend
+    command: ["python", "-m", "app.worker.main"]
+    # The flow collector (NetFlow v5/v9 + IPFIX on 2055, sFlow v5 on 6343; off until enabled in
+    # Settings > Flow collection) runs in this service and binds 0.0.0.0 by default.
+    # With network_mode: host (above) the worker binds the host's UDP ports directly and Docker
+    # ignores this list; it takes effect when the worker runs on a bridge network
+    # (docker-compose.bridge.yml). Keep both: the ports are documented in one place either way.
+    ports:
+      - "${NEXTRACE_NETFLOW_PORT:-2055}:2055/udp"
+      - "${NEXTRACE_SFLOW_PORT:-6343}:6343/udp"
+    depends_on:
+      api: { condition: service_healthy }   # the api runs the database migrations first
+    healthcheck:
+      disable: true
+
+  web:
+    build: ./frontend
+    image: nextrace-web:local
+    network_mode: host
+    restart: unless-stopped
+    logging: *logging
+    environment:
+      NEXTRACE_HTTP_PORT: ${NEXTRACE_HTTP_PORT:-8080}
+      NEXTRACE_HTTPS_PORT: ${NEXTRACE_HTTPS_PORT:-8443}
+      NEXTRACE_API_UPSTREAM: 127.0.0.1:${NEXTRACE_API_PORT:-8000}
+    volumes:
+      # Optional TLS certificate (fullchain.pem + privkey.pem) enabling HTTPS on NEXTRACE_HTTPS_PORT.
+      # Endpoint agents only talk HTTPS. Create one with scripts/make-tls-cert.sh.
+      - ${NEXTRACE_TLS_DIR:-./deploy/tls}:/etc/nextrace/tls:ro
+    depends_on:
+      api: { condition: service_healthy }
+
+  # Read-only Docker Engine API for the Docker utility page. Only container listing/inspect/stats
+  # and engine info are allowed; every write (POST/DELETE) is refused by the proxy. The raw socket
+  # is never mounted into a NexTrace container. Set NEXTRACE_DOCKER_ENABLED=false to skip it.
+  docker-proxy:
+    image: tecnativa/docker-socket-proxy:latest
+    restart: unless-stopped
+    logging: *logging
+    environment:
+      CONTAINERS: 1
+      INFO: 1
+      POST: 0
+      DISABLE_IPV6: 1   # it is only reached over 127.0.0.1; also works on hosts without IPv6
+    volumes:
+      - /var/run/docker.sock:/var/run/docker.sock:ro
+    ports:
+      - "127.0.0.1:${NEXTRACE_DOCKER_PROXY_PORT:-23750}:2375"
+    read_only: true
+    tmpfs: [/run, /tmp]
+
+volumes:
+  nextrace-db:
+  nextrace-data:

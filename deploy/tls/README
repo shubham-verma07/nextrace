@@ -1,0 +1,1 @@
+# Put fullchain.pem and privkey.pem here (scripts/make-tls-cert.sh). Never commit private keys.
